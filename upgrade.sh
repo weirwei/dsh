@@ -45,19 +45,52 @@ compose() { docker compose "${FILES[@]}" --env-file "$ENV_FILE" "$@"; }
 # ---------- 确定新旧镜像 ----------
 OLD_IMAGE=$(docker inspect -f '{{.Config.Image}}' dsh-prod 2>/dev/null || true)
 
-# 不带参数：去 Docker Hub 查最新版本。只认纯版本号 tag（0.2.0、0.2.0-rc.2），
-# 排除 latest 和 devtools-/admin-/test- 这些变体。API 按推送时间倒序返回，
-# 取第一个匹配的就是最新 —— 不用 sort -V，它会把 0.2.0 排在 0.2.0-rc.2 前面。
+# 不带参数：查最新版本。只认纯版本号 tag（0.2.0、0.2.0-rc.2），排除 latest
+# 和 devtools-/admin-/test- 这些变体。
+#
+# 两个来源依次试：hub.docker.com 的 Web API，和镜像仓库本身的 registry API
+# （auth.docker.io + registry-1.docker.io）。国内机器上前者经常直接超时，后者
+# 是 docker pull 走的同一条链路，通常还能通。curl 认 https_proxy 环境变量，
+# 两个都不通时可以挂代理再跑。
+#
+# registry API 返回的 tag 无序，按版本号自己排：正式版排在同号 rc 之后。
+# 不用 sort -V，它会把 0.2.0 排在 0.2.0-rc.2 前面。
+CURL=(curl -fsS --connect-timeout 5 --max-time 20)
+VER_RE='[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?'
+
+newest_version() {
+	grep -oE "\"$VER_RE\"" | tr -d '"' |
+		awk -F'[.-]' '{ rc = ($4 == "") ? 999999 : $5; print $1, $2, $3, rc, $0 }' |
+		sort -k1,1n -k2,2n -k3,3n -k4,4n | tail -n1 | awk '{ print $5 }'
+}
+
+latest_from_hub() {
+	"${CURL[@]}" "https://hub.docker.com/v2/repositories/$REPO/tags?page_size=100" |
+		grep -oE "\"name\": *\"$VER_RE\"" | sed -E 's/^"name": *//' | newest_version
+}
+
+latest_from_registry() {
+	local tok
+	tok=$("${CURL[@]}" "https://auth.docker.io/token?service=registry.docker.io&scope=repository:$REPO:pull" |
+		grep -oE '"token": *"[^"]+"' | head -n1 | sed -E 's/.*"([^"]+)"$/\1/')
+	[ -n "$tok" ] || return 1
+	"${CURL[@]}" -H "Authorization: Bearer $tok" \
+		"https://registry-1.docker.io/v2/$REPO/tags/list?n=1000" | newest_version
+}
+
 latest_tag() {
-	curl -fsS --max-time 15 \
-		"https://hub.docker.com/v2/repositories/$REPO/tags?page_size=100&ordering=last_updated" |
-		grep -oE '"name": *"[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?"' |
-		head -n1 | sed -E 's/.*"([^"]+)"$/\1/'
+	local t
+	t=$(latest_from_hub 2>/dev/null || true)
+	[ -n "$t" ] || { echo "upgrade: hub.docker.com 查询失败，改走 registry-1.docker.io" >&2
+		t=$(latest_from_registry 2>/dev/null || true); }
+	[ -n "$t" ] && echo "$t"
 }
 
 if [ -z "$ARG" ]; then
 	TAG=$(latest_tag || true)
-	[ -n "$TAG" ] || die "查不到 Docker Hub 上的最新版本（网络？），请显式传入版本"
+	[ -n "$TAG" ] || die "查不到最新版本（hub.docker.com 和 registry-1.docker.io 都不通）。
+  到 https://hub.docker.com/r/$REPO/tags 挑一个版本显式传入：./upgrade.sh <版本>
+  或挂代理再跑：https_proxy=http://<代理> ./upgrade.sh"
 	NEW_IMAGE="$REPO:$TAG"
 	if [ "$NEW_IMAGE" = "$OLD_IMAGE" ]; then
 		echo "已是最新：$NEW_IMAGE"
