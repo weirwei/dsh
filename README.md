@@ -76,6 +76,7 @@ config/nginx-dsh.conf.example          ← 方案 A
 config/nginx-dsh-gate.conf.example     ← 方案 A
 config/init-plugins.sh
 upgrade.sh                             ← 升级 dsh 用，见「升级」
+dsh.sh                                 ← 启停、日志、备份等常用操作，见「日常运维」
 .env.prod            ← 在服务器上从 .env.prod.example 复制后填写，不要从本地传
 ```
 
@@ -225,6 +226,20 @@ curl -I https://<你的域名>          # 方案 A 期望 302 → /__dsh_login�
 ---
 
 ## 日常运维
+
+常用操作都包在 `dsh.sh` 里，它会自动带上 `-f` / `--env-file`，方案 B 下（`.env.prod`
+里 `DSH_DOMAIN` 生效）还会自动叠加 `docker-compose.caddy.yml`：
+
+```bash
+./dsh.sh start | stop | restart [服务...]   # 不写服务 = 全部
+./dsh.sh status
+./dsh.sh logs hindsight -n 500              # 默认跟踪 dsh 最近 200 行
+./dsh.sh plugins                            # 按 DSH_PLUGINS 补装后重启 dsh
+./dsh.sh backup /data/backups               # 等同下面「备份」一节
+./dsh.sh upgrade                            # 转交 upgrade.sh
+```
+
+下面各节给的是它背后的原始命令。
 
 ### 装插件
 
