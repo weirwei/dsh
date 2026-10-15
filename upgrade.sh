@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# 升级远程栈里的 dsh（dsh + dsh-init 两个服务），并按新版本刷新已装插件。
+# 对应 README「升级」一节的手工步骤，hindsight 不动。
+#
+# 用法（在服务器上、本仓库目录里执行）：
+#   ./upgrade.sh 0.1.6                              # 只写 tag，默认仓库 smanx/deepseek-harness
+#   ./upgrade.sh smanx/deepseek-harness:0.1.6       # 或写完整镜像名
+#   ./upgrade.sh                                    # 不换版本，只按当前镜像刷新插件
+#   ./upgrade.sh -y 0.1.6                           # 跳过确认
+#
+# 流程，以及为什么是这个顺序：
+#   1. 先 pull 新镜像，失败就什么都没改，直接退出。
+#   2. 读出 profile 里实际装了的插件（含 Web UI 市场里装的），而不是只看
+#      DSH_PLUGINS —— init-plugins.sh 只按包名判重，不会自己升级版本。
+#   3. 停 dsh，用新镜像重装插件。停掉是为了不让旧进程和 pnpm 同时动 profile。
+#      失败则用旧镜像把 dsh 拉回来，.env.prod 不改。
+#   4. 成功后才把 DSH_IMAGE 写进 .env.prod，再 up。这样插件装好之前 dsh
+#      不会以「新宿主 + 旧插件」的组合启动。
+set -euo pipefail
+
+cd "$(dirname "$0")"
+
+REPO="smanx/deepseek-harness"
+PROFILE="${DSH_PROFILE:-web}"
+ENV_FILE=".env.prod"
+ASSUME_YES=0
+
+if [ "${1:-}" = "-y" ]; then ASSUME_YES=1; shift; fi
+ARG="${1:-}"
+
+die() { echo "upgrade: $*" >&2; exit 1; }
+log() { echo "==> $*"; }
+
+[ -f "$ENV_FILE" ] || die "找不到 $ENV_FILE，请在仓库目录里执行"
+docker compose version >/dev/null 2>&1 || die "需要 docker compose v2"
+
+# 方案 B 的机器上 caddy-prod 在跑，带上 caddy 文件，免得 compose 报孤儿容器
+FILES=(-f docker-compose.prod.yml)
+if docker inspect caddy-prod >/dev/null 2>&1; then
+	FILES+=(-f docker-compose.caddy.yml)
+fi
+compose() { docker compose "${FILES[@]}" --env-file "$ENV_FILE" "$@"; }
+
+# ---------- 确定新旧镜像 ----------
+OLD_IMAGE=$(docker inspect -f '{{.Config.Image}}' dsh-prod 2>/dev/null || true)
+CONFIGURED=$(compose config --images 2>/dev/null | grep -m1 'deepseek-harness' || true)
+
+if [ -z "$ARG" ]; then
+	NEW_IMAGE="$CONFIGURED"
+	[ -n "$NEW_IMAGE" ] || die "读不出当前配置的镜像，请显式传入版本"
+elif [[ "$ARG" == *:* || "$ARG" == */* ]]; then
+	NEW_IMAGE="$ARG"
+else
+	NEW_IMAGE="$REPO:$ARG"
+fi
+
+# shell 环境变量优先于 --env-file，所以导出后所有 compose 调用都用新镜像，
+# 而 .env.prod 在确认成功之前保持原样
+export DSH_IMAGE="$NEW_IMAGE"
+
+echo "当前运行: ${OLD_IMAGE:-（dsh-prod 未运行）}"
+echo "升级到:   $NEW_IMAGE"
+if [ "$ASSUME_YES" -ne 1 ]; then
+	read -r -p "继续？[y/N] " ans
+	[[ "$ans" =~ ^[yY]$ ]] || die "已取消"
+fi
+
+# ---------- 1. pull ----------
+# 必须写服务名：裸 pull 会把 hindsight 的移动 tag 也一起拉下来
+log "拉取镜像（慢的话建议在 tmux 里跑）"
+compose pull dsh dsh-init
+
+# ---------- 2. 读已装插件 ----------
+# 注册表依赖统一刷到 @latest；git/url 依赖原样重装；link/file 依赖跳过
+READ_JS='
+const fs = require("fs");
+const p = "/root/.dsh/profiles/" + process.env.P + "/package.json";
+let deps = {};
+try { deps = JSON.parse(fs.readFileSync(p, "utf8")).dependencies || {}; } catch (e) {}
+for (const [name, ver] of Object.entries(deps)) {
+  if (/^(link:|file:|workspace:)/.test(ver)) { console.error("跳过本地依赖 " + name + " (" + ver + ")"); continue; }
+  if (/^(git|github:|gitlab:|bitbucket:|https?:)/.test(ver)) { console.log(ver); continue; }
+  console.log(name + "@latest");
+}'
+log "读取 profile $PROFILE 里已装的插件"
+# 先落到变量里再拆：直接 mapfile < <(...) 的话读取失败会被吞掉，变成「没有插件」
+specs_out=$(compose run --rm -T --no-deps -e P="$PROFILE" \
+	--entrypoint node dsh-init -e "$READ_JS") || die "读取已装插件失败"
+SPECS=()
+[ -n "$specs_out" ] && mapfile -t SPECS <<<"$specs_out"
+
+# ---------- 3. 停 dsh，重装插件 ----------
+if [ "${#SPECS[@]}" -gt 0 ]; then
+	printf '    %s\n' "${SPECS[@]}"
+	log "停止 dsh 并用新镜像重装插件"
+	compose stop dsh
+	# shellcheck disable=SC2016  # $0/$@ 是给容器里的 sh 展开的，不是这里
+	if ! compose run --rm -T --no-deps --entrypoint sh dsh-init -c \
+		'corepack enable pnpm && dsh plugin --profile "$0" add "$@"' \
+		"$PROFILE" "${SPECS[@]}"; then
+		echo "upgrade: 插件安装失败，回到原镜像，$ENV_FILE 未修改" >&2
+		unset DSH_IMAGE
+		compose up -d --no-deps dsh
+		exit 1
+	fi
+else
+	log "profile 里没有插件，交给 dsh-init 按 DSH_PLUGINS 预装"
+fi
+
+# ---------- 4. 写 .env.prod 并启动 ----------
+# 用 awk + cat 重定向而不是 sed -i / mv：保住文件的 600 权限和属主
+tmp=$(mktemp)
+awk -v img="$NEW_IMAGE" '
+	/^DSH_IMAGE=/ { print "DSH_IMAGE=" img; done = 1; next }
+	{ print }
+	END { if (!done) print "DSH_IMAGE=" img }
+' "$ENV_FILE" >"$tmp"
+cat "$tmp" >"$ENV_FILE"
+rm -f "$tmp"
+log "已写入 $ENV_FILE: DSH_IMAGE=$NEW_IMAGE"
+
+compose up -d dsh-init dsh
+
+# ---------- 5. 验证 ----------
+log "等待 dsh 就绪"
+code=000
+for _ in $(seq 1 30); do
+	code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3080/ || true)
+	[ "$code" != "000" ] && break
+	sleep 2
+done
+[ "$code" != "000" ] || die "dsh 60s 内没有响应，看 docker logs dsh-prod"
+echo "    127.0.0.1:3080 返回 HTTP $code（有 Basic Auth 时 401 是正常的）"
+
+if docker exec dsh-prod ls /app/proxy/upstream-token.js >/dev/null 2>&1; then
+	echo "    镜像内代理支持 launch token 认证"
+else
+	echo "upgrade: 警告：镜像里没有 /app/proxy/upstream-token.js，浏览器可能一直 401，换更新的镜像" >&2
+fi
+
+echo
+echo "完成：${OLD_IMAGE:-?} -> $NEW_IMAGE"
+[ -n "$OLD_IMAGE" ] && echo "回滚：./upgrade.sh $OLD_IMAGE"
+exit 0

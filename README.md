@@ -75,6 +75,7 @@ Caddyfile                              ← 方案 B
 config/nginx-dsh.conf.example          ← 方案 A
 config/nginx-dsh-gate.conf.example     ← 方案 A
 config/init-plugins.sh
+upgrade.sh                             ← 升级 dsh 用，见「升级」
 .env.prod            ← 在服务器上从 .env.prod.example 复制后填写，不要从本地传
 ```
 
@@ -294,6 +295,17 @@ pg0 关机时需要最多 30s 落盘 WAL（compose 里 `stop_grace_period` 已�
 `dsh` 和 `dsh-init` 共用同一个值。**升级不是 pull 一下就完了** —— 宿主升级后，
 profile 里的插件仍钉在第一次安装时解析出的版本上，`init-plugins.sh` 只按包名判重、
 不看版本，所以它永远不会自己刷新。
+
+下面的步骤已经写成脚本，一般直接跑它就行（tag 去
+https://hub.docker.com/r/smanx/deepseek-harness/tags 挑，建议在 tmux 里跑）：
+
+```bash
+./upgrade.sh 0.1.6        # 或完整镜像名；不带参数则不换版本只刷新插件；-y 跳过确认
+```
+
+它会先 pull，再按 profile 里实际已装的插件（含 UI 市场装的）刷到 `@latest`，
+成功后才改 `.env.prod` 的 `DSH_IMAGE` 并重启；插件装失败就用旧镜像拉回 dsh、
+不改配置。结尾会打印回滚命令。手工步骤如下：
 
 ```bash
 # 1. 挑版本：https://hub.docker.com/r/smanx/deepseek-harness/tags
