@@ -300,7 +300,8 @@ profile 里的插件仍钉在第一次安装时解析出的版本上，`init-plu
 https://hub.docker.com/r/smanx/deepseek-harness/tags 挑，建议在 tmux 里跑）：
 
 ```bash
-./upgrade.sh 0.1.6        # 或完整镜像名；不带参数则不换版本只刷新插件；-y 跳过确认
+./upgrade.sh              # 升到 Docker Hub 上的最新版本（已是最新则直接退出）
+./upgrade.sh 0.1.6        # 指定版本，或完整镜像名；传当前版本 = 只刷新插件；-y 跳过确认
 ```
 
 它会先 pull，再按 profile 里实际已装的插件（含 UI 市场装的）刷到 `@latest`，

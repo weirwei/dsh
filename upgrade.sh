@@ -5,7 +5,8 @@
 # 用法（在服务器上、本仓库目录里执行）：
 #   ./upgrade.sh 0.1.6                              # 只写 tag，默认仓库 smanx/deepseek-harness
 #   ./upgrade.sh smanx/deepseek-harness:0.1.6       # 或写完整镜像名
-#   ./upgrade.sh                                    # 不换版本，只按当前镜像刷新插件
+#   ./upgrade.sh                                    # 升到 Docker Hub 上的最新版本
+#   ./upgrade.sh <当前版本>                          # 不换版本，只刷新插件
 #   ./upgrade.sh -y 0.1.6                           # 跳过确认
 #
 # 流程，以及为什么是这个顺序：
@@ -43,11 +44,26 @@ compose() { docker compose "${FILES[@]}" --env-file "$ENV_FILE" "$@"; }
 
 # ---------- 确定新旧镜像 ----------
 OLD_IMAGE=$(docker inspect -f '{{.Config.Image}}' dsh-prod 2>/dev/null || true)
-CONFIGURED=$(compose config --images 2>/dev/null | grep -m1 'deepseek-harness' || true)
+
+# 不带参数：去 Docker Hub 查最新版本。只认纯版本号 tag（0.2.0、0.2.0-rc.2），
+# 排除 latest 和 devtools-/admin-/test- 这些变体。API 按推送时间倒序返回，
+# 取第一个匹配的就是最新 —— 不用 sort -V，它会把 0.2.0 排在 0.2.0-rc.2 前面。
+latest_tag() {
+	curl -fsS --max-time 15 \
+		"https://hub.docker.com/v2/repositories/$REPO/tags?page_size=100&ordering=last_updated" |
+		grep -oE '"name": *"[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?"' |
+		head -n1 | sed -E 's/.*"([^"]+)"$/\1/'
+}
 
 if [ -z "$ARG" ]; then
-	NEW_IMAGE="$CONFIGURED"
-	[ -n "$NEW_IMAGE" ] || die "读不出当前配置的镜像，请显式传入版本"
+	TAG=$(latest_tag || true)
+	[ -n "$TAG" ] || die "查不到 Docker Hub 上的最新版本（网络？），请显式传入版本"
+	NEW_IMAGE="$REPO:$TAG"
+	if [ "$NEW_IMAGE" = "$OLD_IMAGE" ]; then
+		echo "已是最新：$NEW_IMAGE"
+		echo "只想刷新插件就显式传版本：./upgrade.sh $TAG"
+		exit 0
+	fi
 elif [[ "$ARG" == *:* || "$ARG" == */* ]]; then
 	NEW_IMAGE="$ARG"
 else
