@@ -17,6 +17,9 @@ config/coding-agent.json
 caddy-data/
 caddy-config/
 
+# 本机访问服务器控制台的隧道脚本，含个人服务器地址
+memory.sh
+
 # IDE 配置，因人因机而异
 .idea/
 

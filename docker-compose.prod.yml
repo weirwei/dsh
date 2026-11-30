@@ -219,6 +219,13 @@ services:
     container_name: dsh-prod
     restart: unless-stopped
 
+    # 镜像 entrypoint 只在启动后 120 秒内盯 dsh，之后 dsh 崩了（例如被 OOM 杀掉）
+    # 代理照样活着，容器一直 Up，restart 策略不触发，请求全回 502。包一层守护：
+    # dsh web 进程没了就退出容器，交给上面的 restart 拉起。原理见脚本顶部注释。
+    # init: true 让 tini 做 PID 1，回收 dsh 留下的孤儿/僵尸进程并转发停止信号。
+    init: true
+    entrypoint: ["/bin/sh", "/dsh-supervise.sh"]
+
     depends_on:
       hindsight:
         condition: service_healthy
@@ -269,6 +276,7 @@ services:
       # path 字段，差一个字符都对不上。默认值只是占位，不会修复任何已有分组。
       # 注意：它只恢复分组，不恢复那个目录里原有的文件 —— 那些随旧容器一起没了。
       - ${DATA_DIR}/session-workdir:${SESSION_WORKDIR:-/root/session-workdir}:z
+      - ./config/dsh-supervise.sh:/dsh-supervise.sh:ro
 
     logging:
       driver: json-file

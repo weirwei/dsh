@@ -75,6 +75,7 @@ Caddyfile                              ← 方案 B
 config/nginx-dsh.conf.example          ← 方案 A
 config/nginx-dsh-gate.conf.example     ← 方案 A
 config/init-plugins.sh
+config/dsh-supervise.sh                ← dsh 进程守护，崩了自动重启容器
 upgrade.sh                             ← 升级 dsh 用，见「升级」
 dsh.sh                                 ← 启停、日志、备份等常用操作，见「日常运维」
 .env.prod            ← 在服务器上从 .env.prod.example 复制后填写，不要从本地传
@@ -189,9 +190,12 @@ server 块）不要整份覆盖，否则证书配置会丢。按下面改：
 
 1. 生成 `/etc/nginx/dsh-gate.conf`，同上。
 2. 把新示例里 `server {` 之前的 `include` 和三个 `map` 复制到 `dsh.conf` 顶部。
-3. 在 **443 那个** server 块里，用新示例 server 块里 `absolute_redirect` 起到
-   末尾的全部内容（两个 `/__dsh_*`、manifest 那个、新的 `location /`）替换掉
-   原来的 `location / { ... }`。80 块是 certbot 写的跳转，不动。
+3. 在 **443 那个** server 块里（有 `listen 443 ssl` 和 certbot 写的
+   `ssl_certificate`，这些保留），用新示例 server 块里 `client_max_body_size`
+   起到末尾的全部内容（`absolute_redirect`、两个 `/__dsh_*`、manifest 那个、
+   新的 `location /`）替换掉原来的 `location / { ... }`。
+   `client_max_body_size` 在旧版里写在 `location /` 内，新版挪到了 server 层，
+   漏掉它上传超过 1MB 的附件会 413。80 块是 certbot 写的跳转，不动。
 4. `sudo nginx -t && sudo systemctl reload nginx`，手机上重新登录一次。
 
 `nginx -t` 报 `unknown "connection_upgrade" variable` 是正常的第一次失败 ——
