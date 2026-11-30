@@ -429,6 +429,37 @@ docker exec dsh-prod sh -c 'ls -ld <上面那个 path>'      # 不存在就是�
 `sessionIds` 记录没被删，路径一回来分组自动恢复。注意它只恢复分组，不恢复那个
 目录里原有的文件。以后在 `/workspace` 下开会话就不会再遇到。
 
+**升级后新建不了会话，控制台报 `agent-preset/invalid: ... never started`** —
+profile 的 `cordis.patch.yml` 里有自定义 agent preset（比如用
+`character-cards/make-preset.mjs` 生成的人物卡），它把当时 standard preset 的插件
+列表整份抄了进去。新版插件改了入口，旧列表就引用了不存在的东西，而这张卡又被设成
+了默认（`agent-preset-registry.default`），所以所有新会话都建不出来。0.2.2-rc.5
+实际遇到的是 `@deepseek-ai/dsh-tool-subagent-control/list-agents`：这个子入口已并进
+主入口，package.json 的 `exports` 里没有它了。报错只在浏览器控制台，dsh 日志里看不到。
+
+```bash
+# 备份后删掉 cordis.patch.yml 里那段 preset 的 insert 和 agent-preset-registry 默认项
+docker exec dsh-prod sh -c 'cd /root/.dsh/profiles/web && cp -p cordis.patch.yml cordis.patch.yml.bak-$(date +%Y%m%d%H%M%S)'
+docker exec -it dsh-prod vi /root/.dsh/profiles/web/cordis.patch.yml
+docker restart dsh-prod
+```
+
+删掉以后默认回到自带的 standard。还想用人物卡，就在新版上重新跑 `make-preset.mjs`
+生成一份，不要沿用旧的那段。
+
+**点「登录」(DeepSeek 账号) 登不上** — 经域名（Nginx / Caddy）访问时必然失败，
+不是故障。登录走 OAuth 回调，回调地址就是浏览器当前打开 dsh 的 origin，而
+`dsh-deepseek-account` 的 `loginOrigin()`（`src/protocol.ts`）只接受
+`http://localhost|127.0.0.1|[::1]:<端口>`，其余一律报 `protocol` 错误；插件 README
+的「已知限制」也写明不支持非本机域名的反向代理。走 SSH 隧道登录一次即可：
+
+```bash
+ssh -N -L 3080:127.0.0.1:3080 <user>@<服务器>
+# 浏览器打开 http://127.0.0.1:3080（Basic Auth 照常输入），再点「登录」
+```
+
+账号凭证存在服务器端的凭证存储里，按设计之后从域名访问也是已登录状态（未验证）。
+
 **改了配置没生效** — `dsh` 的端口从公网收回之后，`http://<IP>:3080` 不再可用，
 这是有意的（Basic Auth 密码明文过网）。要临时恢复，把 compose 里 dsh 的
 `127.0.0.1:3080:3080` 左边的 `127.0.0.1:` 去掉。
