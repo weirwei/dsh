@@ -277,6 +277,9 @@ services:
       # 注意：它只恢复分组，不恢复那个目录里原有的文件 —— 那些随旧容器一起没了。
       - ${DATA_DIR}/session-workdir:${SESSION_WORKDIR:-/root/session-workdir}:z
       - ./config/dsh-supervise.sh:/dsh-supervise.sh:ro
+      # 「matel magic」工作区的目录。路径必须逐字等于 workspace.json 里的 path（含空格），
+      # 否则会话掉进「未分组」；不挂出来的话容器重建就会把它连同文件一起删掉。
+      - "${DATA_DIR}/matel-magic:/root/matel magic:z"
 
     logging:
       driver: json-file
