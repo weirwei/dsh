@@ -1,8 +1,12 @@
 # dsh 自托管栈
 
 把 [DeepSeek Harness](https://github.com/deepseek-ai)（dsh，一个能执行任意命令的
-coding agent）和 [Hindsight](https://github.com/vectorize-io/hindsight)（给 agent
-提供长期记忆的服务）跑在自己的服务器上，用域名 + HTTPS 访问。
+coding agent）跑在自己的服务器上，用域名 + HTTPS 访问。
+
+长期记忆：远程栈 2026-12-10 起不再跑 [Hindsight](https://github.com/vectorize-io/hindsight)，
+改用 `dsh-logseq-memory` 插件把记忆存进 Logseq 图谱（源码在
+[dsh-dafeiyu](https://github.com/weirwei/dsh-dafeiyu) 的 `plugins/logseq-memory`）。
+本地测试栈仍保留 Hindsight。
 
 仓库里是两套独立的编排，互不干扰：
 
@@ -11,10 +15,8 @@ coding agent）和 [Hindsight](https://github.com/vectorize-io/hindsight)（给 
 | 本地 | `docker-compose.yml` + `.env` | `dsh` | 在自己机器上试配置，端口只绑回环 |
 | 远程 | `docker-compose.prod.yml` + `.env.prod` | `dsh-prod` | 真正对外提供服务 |
 
-远程那套和本地的差异都是必需的，不是优化：镜像换 slim（2GB 内存的机器上，完整
-镜像的 hindsight 实测占 895MB 内存，slim 占 517MB）、embedding 和 reranker 改用
-外部 provider（slim 不带本地模型）、开 dsh 自带的 Basic Auth、挂载代码目录、
-多一个一次性服务预装插件、多一个 Caddy 终止 TLS。每一条在
+远程那套和本地的差异都是必需的，不是优化：不带 Hindsight、开 dsh 自带的 Basic Auth、
+挂载代码目录、多一个一次性服务预装插件、多一个 Caddy 终止 TLS。每一条在
 `docker-compose.prod.yml` 顶部都有说明。
 
 ## 架构
@@ -25,19 +27,14 @@ coding agent）和 [Hindsight](https://github.com/vectorize-io/hindsight)（给 
                  ┌─ A. 宿主已有 Nginx ─> nginx ──┐
 公网 ──80/443──> │                                ├─> 127.0.0.1:3080 ─> dsh:3079
                  └─ B. 80/443 空着 ──> caddy ────┘        （容器内回环）
-                                                     │
-                                     dsh ──> hindsight:8888（仅容器网络内可达）
-                                                     │
-                                                     └─> pg0（嵌入式 Postgres）
 ```
 
 A 用 `docker-compose.prod.yml` + `config/nginx-dsh.conf.example`，证书用 certbot 管。
 B 额外叠加 `docker-compose.caddy.yml`，证书由 Caddy 自动签发续期。
 
-两种方案下 dsh 都只绑宿主回环（`127.0.0.1:3080`），hindsight 的 9999 也一样，
-要访问得走 SSH 隧道。hindsight 的 8888 连宿主都不发布。
+两种方案下 dsh 都只绑宿主回环（`127.0.0.1:3080`），要直连得走 SSH 隧道。
 
-方案 A 三个容器：`dsh-prod`、`dsh-prod-init`（一次性，跑完退出）、`hindsight-prod`。
+方案 A 两个容器：`dsh-prod`、`dsh-prod-init`（一次性，跑完退出）。
 方案 B 多一个 `caddy-prod`。
 
 ---
@@ -89,30 +86,25 @@ dsh.sh                                 ← 启停、日志、备份等常用操�
 
 | 子目录 | 内容 | 重要性 |
 |---|---|---|
-| `hindsight-data/` | pg0 数据库，记忆本体 | 最该备份 |
-| `dsh-home/` | 会话历史、已装插件、profile、`.credentials.yaml` | 高 |
-| `hindsight-agent/` | coding-agents 插件运行时状态 | 中 |
+| `dsh-home/` | 会话历史、已装插件、profile、`.credentials.yaml`，以及记忆图谱（`logseq/`） | 最该备份 |
 | `session-workdir/` | 历史会话的工作目录，只为保住工作区分组 | 低 |
 | `caddy-data/` | TLS 证书与 ACME 账号私钥 | 中 |
 | `caddy-config/` | Caddy 自动保存的运行配置 | 低 |
 
 ```bash
 export D=/data/dsh     # 换成你的路径，有独立数据盘就指到盘上
-sudo mkdir -p $D/{hindsight-data,hindsight-agent,dsh-home,session-workdir,caddy-data,caddy-config}
-sudo chown -R 1000:1000 $D/hindsight-data
-sudo chown -R 0:0 $D/dsh-home $D/hindsight-agent $D/session-workdir $D/caddy-data $D/caddy-config
+sudo mkdir -p $D/{dsh-home,session-workdir,caddy-data,caddy-config}
+sudo chown -R 0:0 $D/dsh-home $D/session-workdir $D/caddy-data $D/caddy-config
 sudo chmod 700 $D/dsh-home $D/caddy-data
 ```
 
-**chown 这步不能省。** hindsight 容器以 uid 1000 运行（镜像里的 `hindsight`
-用户），而 Docker 自动创建的 bind mount 目录属主是 `root:root` —— 拿不到写权限，
-pg0 会在启动期失败，报的是权限错误、看起来却像配置问题。dsh 和 caddy 都以 root
-运行，所以那几个目录归 root。
+dsh 和 caddy 都以 root 运行，所以这几个目录归 root。2026-12-10 之前部署的机器上
+还有 `hindsight-data/`、`hindsight-agent/`（Hindsight 旧数据），已不再挂载，
+确认不需要后可以删。
 
 SELinux（RHEL 系默认可能是 Enforcing，用 `getenforce` 查）下所有挂载点都已带
-`:z` 标签，不需要额外处理。用 `:z` 而非 `:Z` 是因为 `dsh-home` 和
-`hindsight-agent` 被 `dsh` 和 `dsh-init` 两个容器共享，`:Z` 的独占标签会让后挂的
-那个读不到。
+`:z` 标签，不需要额外处理。用 `:z` 而非 `:Z` 是因为 `dsh-home` 被 `dsh` 和
+`dsh-init` 两个容器共享，`:Z` 的独占标签会让后挂的那个读不到。
 
 ### 4. 填 .env.prod
 
@@ -121,7 +113,7 @@ cp .env.prod.example .env.prod
 chmod 600 .env.prod
 ```
 
-必填八项（方案 B 再加 `DSH_DOMAIN` 和 `ACME_EMAIL`），漏任何一项 compose 会直接
+必填四项（方案 B 再加 `DSH_DOMAIN` 和 `ACME_EMAIL`），漏任何一项 compose 会直接
 报错拒绝启动，错误信息里带中文提示，不会静默跑起来：
 
 | 变量 | 说明 | 去哪拿 |
@@ -130,13 +122,6 @@ chmod 600 .env.prod
 | `WORKSPACE_DIR` | 要让 dsh 操作的代码目录，宿主绝对路径 | — |
 | `PROXY_USERNAME` | dsh 的 Basic Auth 用户名 | `openssl rand -base64 24` |
 | `PROXY_PASSWORD` | dsh 的 Basic Auth 口令，和上一项都设才启用，任一缺失代理层完全放行 | 同上 |
-| `HINDSIGHT_API_TOKEN` | Hindsight 服务端 token，dsh 和控制台共用 | `openssl rand -hex 32` |
-| `HINDSIGHT_API_LLM_API_KEY` | Hindsight 做记忆抽取和反思要调 LLM | platform.deepseek.com |
-| `HINDSIGHT_API_EMBEDDINGS_OPENAI_API_KEY` | slim 镜像不带本地 embedding 模型，必须用外部 provider | cloud.siliconflow.cn |
-| `HINDSIGHT_API_RERANKER_SILICONFLOW_API_KEY` | 重排模型，和上一项填同一个 key | 同上 |
-
-后两项当前在硅基流动是免费的（`BAAI/bge-m3` 和 `BAAI/bge-reranker-v2-m3`），
-注册就能用。三个 key 缺任何一个，Hindsight 会在启动期直接崩溃退出而不是降级运行。
 
 `DSH_DOMAIN`（域名，不带 `https://`、路径或端口）和 `ACME_EMAIL`（证书到期通知
 邮箱）只有方案 B 需要，方案 A 保持注释状态。
@@ -144,9 +129,7 @@ chmod 600 .env.prod
 生成随机值：`openssl rand -base64 24`（口令）、`openssl rand -hex 32`（token）。
 
 有一条贯穿整个文件的规则：**不需要的项保持注释状态，不要写成 `KEY=` 留空。**
-留空会往容器里注入空字符串，而 Hindsight 各处读环境变量的写法不统一，后果不同
-且都不好查 —— 比如数值类键拿到空串会在 `float()` 解析时直接崩溃退出，
-`PROVIDER` 拿到空串会覆盖掉默认值变成非法的空 provider。
+留空会往容器里注入空字符串，覆盖掉程序自己的默认值。
 
 ### 5. 启动
 
@@ -154,10 +137,7 @@ chmod 600 .env.prod
 docker compose -f docker-compose.prod.yml --env-file .env.prod up -d
 ```
 
-启动顺序由 `depends_on` 保证：`hindsight` 和 `dsh-init` 并行起（装插件不需要
-hindsight，没必要串行），两者都就绪后才起 `dsh`（等 hindsight 健康 + dsh-init
-成功退出）。首次启动 `hindsight` 要做 LLM 连通性校验，
-`healthcheck.start_period` 给了 330s，慢是正常的。
+启动顺序由 `depends_on` 保证：`dsh-init` 装完插件成功退出后才起 `dsh`。
 
 此时 dsh 只监听 `127.0.0.1:3080`，公网还进不来。接下来按方案二选一。
 
@@ -217,7 +197,6 @@ docker compose -f docker-compose.prod.yml -f docker-compose.caddy.yml \
 ```bash
 docker compose -f docker-compose.prod.yml --env-file .env.prod ps
 docker logs dsh-prod-init          # 看插件装了没
-docker logs hindsight-prod         # 确认没有 permission denied
 docker logs -f caddy-prod          # 方案 B：等 certificate obtained successfully
 curl -I https://<你的域名>          # 方案 A 期望 302 → /__dsh_login；方案 B 期望 401
 ```
@@ -237,7 +216,7 @@ curl -I https://<你的域名>          # 方案 A 期望 302 → /__dsh_login�
 ```bash
 ./dsh.sh start | stop | restart [服务...]   # 不写服务 = 全部
 ./dsh.sh status
-./dsh.sh logs hindsight -n 500              # 默认跟踪 dsh 最近 200 行
+./dsh.sh logs dsh-init -n 500               # 默认跟踪 dsh 最近 200 行
 ./dsh.sh plugins                            # 按 DSH_PLUGINS 补装后重启 dsh
 ./dsh.sh backup /data/backups               # 等同下面「备份」一节
 ./dsh.sh upgrade                            # 转交 upgrade.sh
@@ -247,9 +226,10 @@ curl -I https://<你的域名>          # 方案 A 期望 302 → /__dsh_login�
 
 ### 装插件
 
-默认预装两个：`dshmarket`（插件市场）和
-`@vectorize-io/hindsight-coding-agents`（接 hindsight 长期记忆）。装完市场之后，
-其余 3000+ 插件在 Web UI 的「设置 → 插件市场」里点一下就行，不用回命令行。
+默认只预装 `dshmarket`（插件市场）。装完市场之后，其余插件在 Web UI 的「插件」页
+里点一下就行，不用回命令行。`init-plugins.sh` 只补装缺的、不会卸载：从
+`DSH_PLUGINS` 删掉某个插件不会让它从 profile 消失，要卸载用
+`dsh plugin --profile web remove <包名>`。
 
 要改预装列表就在 `.env.prod` 里设 `DSH_PLUGINS`（空格分隔，pnpm spec 语法），
 然后：
@@ -276,35 +256,22 @@ COREPACK_NPM_REGISTRY=https://registry.npmmirror.com
 npm_config_registry=https://registry.npmmirror.com
 ```
 
-### 访问 Hindsight 控制台
+### SSH 隧道直连 dsh
 
-控制台只绑宿主回环，服务器上不需要有浏览器 —— 在**你自己机器上**开隧道，用本地
-浏览器访问：
+排查故障出在哪一层（Nginx / Caddy 还是 dsh）时，绕过反代直连：
 
 ```bash
-ssh -N -L 19999:127.0.0.1:9999 -L 13080:127.0.0.1:3080 <user>@<服务器IP>
+ssh -N -L 13080:127.0.0.1:3080 <user>@<服务器IP>
 ```
 
-然后开 http://127.0.0.1:19999 。`-L` 右边的 `127.0.0.1:9999` 是从服务器视角解析
-的地址，所以指的是服务器自己的回环。本地端口用 19999 而不是 9999，是为了避开本地
-测试栈可能已经占用的端口。
-
-`13080` 那条是绕过 Caddy 直连 dsh，排查故障出在哪一层时用。日常访问 dsh 走
-`https://<域名>` 就行。
-
-控制台的登录口令是 `HINDSIGHT_CP_ACCESS_KEY`。
+然后开 http://127.0.0.1:13080 。日常访问 dsh 走 `https://<域名>` 就行。
 
 ### 备份
 
 ```bash
 export D=/data/dsh     # 你的 DATA_DIR
-docker compose -f docker-compose.prod.yml --env-file .env.prod stop hindsight
 sudo tar czf dsh-backup-$(date +%F).tar.gz -C $D .
-docker compose -f docker-compose.prod.yml --env-file .env.prod start hindsight
 ```
-
-pg0 关机时需要最多 30s 落盘 WAL（compose 里 `stop_grace_period` 已设 30s），
-热备份可能拿到不一致的数据库，所以先 stop。
 
 备份包含 `caddy-data/` 里的 ACME 账号私钥，别放到公开的地方。
 
@@ -331,17 +298,14 @@ https://hub.docker.com/r/smanx/deepseek-harness/tags 挑，建议在 tmux 里跑
 # 1. 挑版本：https://hub.docker.com/r/smanx/deepseek-harness/tags
 vi .env.prod                       # 改 DSH_IMAGE
 
-# 2. 换镜像。必须写服务名：裸 pull 会连 hindsight 一起拉，而
-#    ghcr.io/vectorize-io/hindsight:latest-slim 是移动 tag，等于顺带升级了
-#    记忆服务。那个镜像 450MB，国内小带宽机器实测跑到 79 分钟还没完，
-#    SSH 一断整个 pull 就废了 —— 所以也建议在 tmux 里跑。
+# 2. 换镜像。只拉 dsh 用的镜像；国内小带宽机器 pull 很慢，建议在 tmux 里跑。
 docker compose -f docker-compose.prod.yml --env-file .env.prod pull dsh dsh-init
 docker compose -f docker-compose.prod.yml --env-file .env.prod up -d dsh-init dsh
 
 # 3. 按新宿主重装插件（绕开判重，直接重新解析版本）
 docker compose -f docker-compose.prod.yml --env-file .env.prod run --rm \
   --entrypoint sh dsh-init -c \
-  'corepack enable pnpm && dsh plugin --profile web add dshmarket@latest @vectorize-io/hindsight-coding-agents@latest'
+  'corepack enable pnpm && dsh plugin --profile web add dshmarket@latest'   # 换成 profile 里实际装的插件
 docker restart dsh-prod
 
 # 4. 确认镜像内那层代理认得新版的 token 认证
@@ -368,15 +332,6 @@ docker logs dsh-prod | grep upstream-token
 
 ## 排查
 
-**hindsight 一直 unhealthy** — 最常见的卡点不是模型下载，而是 LLM 连通性校验
-（端点不可达、`BASE_URL` 写错、被限流）。看 `docker logs hindsight-prod`。正确
-做法是修 `BASE_URL`，不是把 `HINDSIGHT_API_MODEL_INIT_TIMEOUT` 调大。真要调大，
-必须同步把 compose 里 `healthcheck.start_period` 改成「该值 + 30s」以上，
-否则 healthcheck 会早于容器自身的超时判定 unhealthy。
-
-**hindsight 报 permission denied** — `$DATA_DIR/hindsight-data` 的属主不是
-`1000:1000`。回到第 3 步。
-
 **证书签不下来** — 方案 B 下 Caddy 会反复重试并打日志。按第 1 步逐条查，尤其是
 备案和 80 端口。注意 Let's Encrypt 对同一组域名有每周 5 张的重复签发限制，反复
 重建撞上了要等一周，所以 `caddy-data/` 千万别删。
@@ -388,11 +343,6 @@ docker logs dsh-prod | grep upstream-token
 
 **Caddy 起不来报 address already in use** — 宿主 80/443 被 Nginx 之类占着。
 你要的是方案 A，不要传 `-f docker-compose.caddy.yml`。
-
-**dsh 连不上 hindsight（401）** — 检查 `$DATA_DIR/hindsight-agent/` 下有没有
-残留的 `coding-agent.json`。插件的配置加载顺序是「先铺环境变量层，再让文件层
-覆盖它」，文件里的 `apiToken` 会静默压掉 `HINDSIGHT_API_TOKEN`，而报错只说 token
-被拒、不会告诉你它读的是文件那份。这套编排不需要那个文件，删掉即可。
 
 **Web UI 里点「立即重启」报 `restart is limited to same-origin loopback requests`**
 — 不是故障，是 dshmarket 的安全设计。它的 `lib/restart.js` 里 `trustedRestartRequest`
@@ -417,8 +367,8 @@ docker restart dsh-prod
 工作区分组不是存死的映射：`dsh-workspace` 在读取时按「会话 cwd 逐字等于工作区
 path」重新校验（`get sessionIds()` 里那个 filter），路径对不上就当没归属，前端
 把无归属会话统统塞进「未分组」。换镜像必然重建容器，而容器可写层里的目录会一起
-消失 —— 工作目录只要不在 `/root/.dsh`、`/root/.hindsight`、`/workspace` 这几个
-挂载点下就会踩到。
+消失 —— 工作目录只要不在 `/root/.dsh`、`/workspace` 或单独挂出来的工作区目录下
+就会踩到。
 
 ```bash
 sudo grep -oE '"(path|title)": *"[^"]*"' $D/dsh-home/storages/workspace.json

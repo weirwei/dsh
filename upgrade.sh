@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 升级远程栈里的 dsh（dsh + dsh-init 两个服务），并按新版本刷新已装插件。
-# 对应 README「升级」一节的手工步骤，hindsight 不动。
+# 对应 README「升级」一节的手工步骤。
 #
 # 用法（在服务器上、本仓库目录里执行）：
 #   ./upgrade.sh 0.1.6                              # 只写 tag，默认仓库 smanx/deepseek-harness
@@ -115,7 +115,7 @@ if [ "$ASSUME_YES" -ne 1 ]; then
 fi
 
 # ---------- 1. pull ----------
-# 必须写服务名：裸 pull 会把 hindsight 的移动 tag 也一起拉下来
+# 只拉 dsh 用的镜像；caddy 等其它服务的镜像不跟着动
 log "拉取镜像（慢的话建议在 tmux 里跑）"
 compose pull dsh dsh-init
 

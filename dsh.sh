@@ -30,10 +30,10 @@ usage() {
   logs    [服务] [-n N]  跟踪日志，默认 dsh、最近 200 行
   plugins             按 DSH_PLUGINS 补装插件后重启 dsh
   shell   [服务]      进容器 shell，默认 dsh
-  backup  [目录]      停 hindsight → 打包 DATA_DIR → 启 hindsight，默认放当前目录
+  backup  [目录]      打包 DATA_DIR，默认放当前目录
   upgrade [版本]      转交 ./upgrade.sh
 
-服务名: dsh  dsh-init  hindsight  caddy（仅方案 B）
+服务名: dsh  dsh-init  caddy（仅方案 B）
 EOF
 }
 
@@ -89,9 +89,6 @@ backup)
 	file="$out/dsh-backup-$(date +%F-%H%M%S).tar.gz"
 	SUDO=""
 	[ "$(id -u)" -eq 0 ] || SUDO=sudo
-	# pg0 热备份可能拿到不一致的库，先停；无论打包成功与否都把 hindsight 拉回来
-	compose stop hindsight
-	trap 'compose start hindsight' EXIT
 	$SUDO tar czf "$file" -C "$data_dir" .
 	echo "已备份到 $file（含 ACME 私钥和凭据，别放到公开位置）"
 	;;
