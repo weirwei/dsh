@@ -48,10 +48,11 @@ OLD_IMAGE=$(docker inspect -f '{{.Config.Image}}' dsh-prod 2>/dev/null || true)
 # 不带参数：查最新版本。只认纯版本号 tag（0.2.0、0.2.0-rc.2），排除 latest
 # 和 devtools-/admin-/test- 这些变体。
 #
-# 两个来源依次试：hub.docker.com 的 Web API，和镜像仓库本身的 registry API
-# （auth.docker.io + registry-1.docker.io）。国内机器上前者经常直接超时，后者
-# 是 docker pull 走的同一条链路，通常还能通。curl 认 https_proxy 环境变量，
-# 两个都不通时可以挂代理再跑。
+# 三个来源依次试：hub.docker.com 的 Web API；镜像仓库本身的 registry API
+# （auth.docker.io + registry-1.docker.io）；docker daemon 配的 registry-mirrors
+# （/etc/docker/daemon.json，如 mirror.ccs.tencentyun.com）。国内机器上前两个
+# 常常都连不上，而 docker pull 走的是加速地址，所以最后问它，它的 tag 列表
+# 可能比 Docker Hub 晚一点。curl 认 https_proxy 环境变量，都不通时可以挂代理再跑。
 #
 # registry API 返回的 tag 无序，按版本号自己排：正式版排在同号 rc 之后。
 # 不用 sort -V，它会把 0.2.0 排在 0.2.0-rc.2 前面。
@@ -78,17 +79,28 @@ latest_from_registry() {
 		"https://registry-1.docker.io/v2/$REPO/tags/list?n=1000" | newest_version
 }
 
+latest_from_mirror() {
+	local m t
+	for m in $(docker info --format '{{range .RegistryConfig.Mirrors}}{{.}} {{end}}' 2>/dev/null); do
+		t=$("${CURL[@]}" "${m%/}/v2/$REPO/tags/list?n=1000" | newest_version) || continue
+		[ -n "$t" ] && { echo "$t"; return 0; }
+	done
+	return 1
+}
+
 latest_tag() {
 	local t
 	t=$(latest_from_hub 2>/dev/null || true)
 	[ -n "$t" ] || { echo "upgrade: hub.docker.com 查询失败，改走 registry-1.docker.io" >&2
 		t=$(latest_from_registry 2>/dev/null || true); }
+	[ -n "$t" ] || { echo "upgrade: registry-1.docker.io 查询失败，改问 docker 的 registry-mirrors" >&2
+		t=$(latest_from_mirror 2>/dev/null || true); }
 	[ -n "$t" ] && echo "$t"
 }
 
 if [ -z "$ARG" ]; then
 	TAG=$(latest_tag || true)
-	[ -n "$TAG" ] || die "查不到最新版本（hub.docker.com 和 registry-1.docker.io 都不通）。
+	[ -n "$TAG" ] || die "查不到最新版本（hub.docker.com、registry-1.docker.io 和 registry-mirrors 都不通）。
   到 https://hub.docker.com/r/$REPO/tags 挑一个版本显式传入：./upgrade.sh <版本>
   或挂代理再跑：https_proxy=http://<代理> ./upgrade.sh"
 	NEW_IMAGE="$REPO:$TAG"
