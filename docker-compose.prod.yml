@@ -81,6 +81,9 @@ services:
       # 脚本只读挂载没问题——它自己不需要被写。注意别把 profiles/ 里的
       # package.json 这类文件也这么挂，那些要可写
       - ./config/init-plugins.sh:/init-plugins.sh:ro
+      # 与 dsh 服务同一个工作区目录：profile 里有 link:/root/weirwei/... 的本地插件，
+      # upgrade.sh 用这个服务重装插件时，没挂这个目录就解析不到它们，整次安装失败
+      - ${DATA_DIR}/session-workdir:${SESSION_WORKDIR:-/root/session-workdir}:z
 
     logging:
       driver: json-file
